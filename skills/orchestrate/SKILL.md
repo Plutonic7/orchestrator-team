@@ -78,7 +78,7 @@ Run `next-tests`. For each id: `status RD <ID> testing`, then start the Agent to
 
 A tester reply not starting with `PASS` or `FAIL` is a tester error, not a verdict. Set the task back to `to-test` and start a new tester. If it happens twice in a row, tell the user.
 
-- **PASS:** `status RD <ID> passed`. orch.py refuses this unless its own recorded check passed, so a tester can't mark a task passed by saying so. Then commit only the task's own files: `git add -- <paths>` and `git commit -m "<ID>: <title>" -- <paths>`, where `<paths>` are the paths under the report's `## Files changed`. This commit is the only command you run besides `orch.py`.
+- **PASS:** `status RD <ID> passed`. orch.py refuses this unless its own recorded check passed, so a tester can't mark a task passed by saying so. Then commit only the task's own files: `git -C <project dir> add -- <paths>` and `git -C <project dir> commit -m "<ID>: <title>" -- <paths>`, where `<paths>` are the paths under the report's `## Files changed`. `-C` makes this work even when your session started in another folder. This commit is the only command you run besides `orch.py`.
 - **FAIL:** run `fail RD <ID>`.
   - On `retry`: `status RD <ID> working`, then `SendMessage` the verdict lines to the same worker: "Check failed: <lines>. Fix it and report again."
   - On `escalate`: read that task's report and verdict yourself. Then either write a better brief and start a fresh worker (`status working`), or ask the user.

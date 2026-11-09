@@ -77,6 +77,7 @@ class SkillTests(unittest.TestCase):
             self.assertIn(state, resume, f"resume step ignores {state}")
         self.assertIn("ToolSearch", body)                         # SendMessage may be deferred
         self.assertIn("-- <paths>", body)                          # commit only the task's files
+        self.assertIn("git -C <project dir>", body)                # git runs in the project, not the cwd
         self.assertIn("not starting with `PASS` or `FAIL`", body)  # tester error handling
         self.assertIn("absolute", body.split("## 2. Dispatch", 1)[1].split("## 3.", 1)[0])
 

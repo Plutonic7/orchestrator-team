@@ -66,8 +66,9 @@ class SkillTests(unittest.TestCase):
             self.assertRegex(body, rf"orch\.py\"? {re.escape(cmd)}\b|\b{re.escape(cmd)} <run_dir>|`{re.escape(cmd)}`",
                              f"command {cmd} not mentioned")
         for phrase in ("orch-worker", "orch-tester", "run_in_background", "SendMessage", "max_testers",
-                       "learn", "STUCK", "git commit"):
+                       "learn", "STUCK"):
             self.assertIn(phrase, body)
+        self.assertRegex(body, r"git (-C <project dir> )?commit")
         self.assertIn("Never read command output, logs, or full diffs.", body)
 
     def test_skill_review_fixes(self):

@@ -15,6 +15,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATES = os.path.join(HERE, "templates")
 
 STATUSES = ("todo", "working", "to-test", "testing", "passed", "failed", "needs-approval", "blocked")
+HOLDING = {"working", "to-test", "testing", "failed", "needs-approval"}  # keep resource locks
+OCCUPYING = {"working", "failed", "needs-approval"}  # count against `workers`
 
 
 class OrchError(Exception):
@@ -61,6 +63,25 @@ def find_task(board, tid):
 
 def _split(value):
     return [v.strip() for v in value.split(",") if v.strip()] if value else []
+
+
+# ---------- scheduling ----------
+
+def _segments(path):
+    return [p for p in path.replace("\\", "/").split("/") if p]
+
+
+def conflicts(a, b):
+    """True if resources a and b can't be held by two running tasks at once."""
+    if a.startswith("file:") and b.startswith("file:"):
+        sa, sb = _segments(a[5:]), _segments(b[5:])
+        n = min(len(sa), len(sb))
+        return sa[:n] == sb[:n]
+    return a == b
+
+
+def _clashes(task, held):
+    return any(conflicts(r, h) for r in task["resources"] for h in held)
 
 
 # ---------- commands ----------
@@ -118,6 +139,39 @@ def cmd_tokens(a):
     save_board(a.run_dir, board)
 
 
+def cmd_ready(a):
+    cfg = load_config(a.run_dir)
+    tasks = load_board(a.run_dir)["tasks"]
+    status = {t["id"]: t["status"] for t in tasks}
+    held = [r for t in tasks if t["status"] in HOLDING for r in t["resources"]]
+    room = cfg["workers"] - sum(t["status"] in OCCUPYING for t in tasks)
+    picked = []
+    for t in tasks:
+        if len(picked) >= room:
+            break
+        if t["status"] != "todo" or any(status[d] != "passed" for d in t["depends"]):
+            continue
+        if _clashes(t, held):
+            continue
+        picked.append(t["id"])
+        held.extend(t["resources"])
+    for tid in picked:
+        print(tid)
+    todo = [t["id"] for t in tasks if t["status"] == "todo"]
+    if not picked and todo and not any(t["status"] in HOLDING for t in tasks):
+        print("STUCK: " + ",".join(todo), file=sys.stderr)
+        return 2
+    return 0
+
+
+def cmd_next_tests(a):
+    cfg = load_config(a.run_dir)
+    tasks = load_board(a.run_dir)["tasks"]
+    room = max(0, cfg["max_testers"] - sum(t["status"] == "testing" for t in tasks))
+    for tid in [t["id"] for t in tasks if t["status"] == "to-test"][:room]:
+        print(tid)
+
+
 def cmd_show(a):
     board = load_board(a.run_dir)
     for t in board["tasks"]:
@@ -153,6 +207,8 @@ def build_parser():
     sp.add_argument("id")
     sp.add_argument("n", type=int)
     command("show", cmd_show)
+    command("ready", cmd_ready)
+    command("next-tests", cmd_next_tests)
     return p
 
 

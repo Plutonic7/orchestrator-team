@@ -56,6 +56,20 @@ class AgentTests(unittest.TestCase):
             self.assertIn(phrase, body)
 
 
+class SkillTests(unittest.TestCase):
+    def test_skill_playbook(self):
+        fm, body = frontmatter(read("skills", "orchestrate", "SKILL.md"))
+        self.assertEqual(fm["name"], "orchestrate")
+        self.assertTrue(fm["description"])
+        for cmd in ("init", "add", "ready", "status", "fail", "tokens", "next-tests", "show", "gotchas"):
+            self.assertRegex(body, rf"orch\.py\"? {re.escape(cmd)}\b|\b{re.escape(cmd)} <run_dir>|`{re.escape(cmd)}`",
+                             f"command {cmd} not mentioned")
+        for phrase in ("orch-worker", "orch-tester", "run_in_background", "SendMessage", "max_testers",
+                       "learn", "STUCK", "git commit"):
+            self.assertIn(phrase, body)
+        self.assertIn("Never read command output, logs, or full diffs.", body)
+
+
 class TemplateTests(unittest.TestCase):
     def test_brief_template_headings(self):
         text = read("skills", "orchestrate", "templates", "brief.md")

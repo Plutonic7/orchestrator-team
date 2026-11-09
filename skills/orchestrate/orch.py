@@ -7,7 +7,9 @@ run_dir is the project's .orchestra folder; the project root is its parent.
 import argparse
 import json
 import os
+import re
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -17,6 +19,11 @@ TEMPLATES = os.path.join(HERE, "templates")
 STATUSES = ("todo", "working", "to-test", "testing", "passed", "failed", "needs-approval", "blocked")
 HOLDING = {"working", "to-test", "testing", "failed", "needs-approval"}  # keep resource locks
 OCCUPYING = {"working", "failed", "needs-approval"}  # count against `workers`
+
+
+MAX_LINES = 20
+FAIL_LINE = re.compile(r"(?i)\b(fail|failed|error|not ok)\b|\u2717")
+GIT_BASH = r"C:\Program Files\Git\bin\bash.exe"
 
 
 class OrchError(Exception):
@@ -172,6 +179,62 @@ def cmd_next_tests(a):
         print(tid)
 
 
+def _shell(cfg):
+    shell = cfg.get("shell", "auto")
+    if shell == "auto":
+        return GIT_BASH if os.path.isfile(GIT_BASH) else "bash"
+    return shell
+
+
+def _kill_tree(proc):
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+    else:
+        os.killpg(proc.pid, 9)
+
+
+def cmd_check(a):
+    cfg = load_config(a.run_dir)
+    task = find_task(load_board(a.run_dir), a.id)
+    root = os.path.dirname(os.path.abspath(a.run_dir))
+    timeout = cfg["check_timeout_s"]
+    kw = {"start_new_session": True} if os.name != "nt" else {}
+    try:
+        proc = subprocess.Popen([_shell(cfg), "-c", task["check"]], cwd=root,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw)
+    except OSError as e:
+        raise OrchError(f"cannot start shell {_shell(cfg)}: {e}")
+    try:
+        raw, _ = proc.communicate(timeout=timeout)
+        verdict = "PASS" if proc.returncode == 0 else f"FAIL (exit {proc.returncode})"
+    except subprocess.TimeoutExpired:
+        _kill_tree(proc)
+        raw, _ = proc.communicate()
+        verdict = f"FAIL (timed out after {timeout}s)"
+    print(verdict)
+    if verdict == "PASS":
+        return 0
+    out = raw.decode("utf-8", errors="replace").splitlines()
+    failing = [line for line in out if FAIL_LINE.search(line)]
+    for line in (failing[:MAX_LINES] if failing else out[-MAX_LINES:]):
+        print(line)
+    return 1
+
+
+def cmd_gotchas(a):
+    wanted = {t.lower() for t in a.tags}
+    path = os.path.join(a.run_dir, "gotchas.md")
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except FileNotFoundError:
+        raise OrchError(f"gotchas file not found: {path}")
+    for line in text.splitlines():
+        m = re.match(r"\s*-\s*\[([^\]]*)\]", line)
+        if m and wanted & {t.strip().lower() for t in m.group(1).split(",")}:
+            print(line.strip())
+
+
 def cmd_show(a):
     board = load_board(a.run_dir)
     for t in board["tasks"]:
@@ -209,6 +272,10 @@ def build_parser():
     command("show", cmd_show)
     command("ready", cmd_ready)
     command("next-tests", cmd_next_tests)
+    sp = command("check", cmd_check)
+    sp.add_argument("id")
+    sp = command("gotchas", cmd_gotchas)
+    sp.add_argument("tags", nargs="+")
     return p
 
 

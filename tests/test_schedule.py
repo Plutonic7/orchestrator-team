@@ -23,6 +23,7 @@ class ReadyTests(RunDirCase):
         self.add("T1")
         self.add("T2", "--depends", "T1")
         self.assertEqual(lines(self.ok("ready", self.rd)), ["T1"])
+        self.ok("check", self.rd, "T1")
         self.ok("status", self.rd, "T1", "passed")
         self.assertEqual(lines(self.ok("ready", self.rd)), ["T2"])
 

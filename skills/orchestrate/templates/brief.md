@@ -9,7 +9,7 @@ Learn: off
 
 ## Files
 
-<Paths to read or change, one per line. Only what this task needs.>
+<Absolute paths to read or change, one per line. Only what this task needs.>
 
 ## Gotchas
 
@@ -26,5 +26,5 @@ Stop and return NEEDS-APPROVAL before any of these:
 
 ## Report
 
-Write `.orchestra/reports/<ID>.md` from the report template (at most 15 lines), then return one line:
-`<ID> DONE|BLOCKED|NEEDS-APPROVAL .orchestra/reports/<ID>.md`
+Write `<absolute report path>` from the report template (at most 15 lines), then return one line:
+`<ID> DONE|BLOCKED|NEEDS-APPROVAL <absolute report path>`

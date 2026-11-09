@@ -15,7 +15,7 @@ Arguments: `<plan path> [project dir]`. The project dir defaults to the git root
 - Read the plan and the project's guardrails once, at setup. Never paste the plan into a brief: a brief holds only what one task needs and fits on one page.
 - Let `orch.py` do the bookkeeping (what's ready, how many testers, retry or escalate). Don't work it out yourself.
 - Wait for completion notices. Never poll or sleep.
-- Resume the same worker for a retry with `SendMessage`, so it keeps its context. Don't start a fresh one.
+- Resume the same worker for a retry with `SendMessage`, so it keeps its context. Don't start a fresh one. If `SendMessage` is a deferred tool, load it once with `ToolSearch` (`select:SendMessage`) before you first need it.
 
 ## Board commands
 
@@ -33,7 +33,13 @@ Arguments: `<plan path> [project dir]`. The project dir defaults to the git root
 
 ## 1. Setup
 
-1. If `RD/board.json` exists, this is a resume: run `show`, set any `working` or `testing` task with no live agent back to `todo` or `to-test`, and skip to step 2. Otherwise, run `init`.
+1. If `RD/board.json` exists, this is a resume. Run `show`. If the previous session ended, none of its agents are alive, so reset every unfinished task:
+   - `working` → `todo`. Its partial edits stay in the checkout; the new brief should say so.
+   - `testing` → `to-test`.
+   - `needs-approval` → `todo`. The new worker will ask again, and you collect the approvals again.
+   - `failed` → decide it now, as in step 5's `escalate`.
+
+   Then skip to step 2. If there's no `RD/board.json`, run `init`.
 2. Read the plan and the project's guardrails (its `CLAUDE.md`/`AGENTS.md` and anything they point to) **once**. Fill `RD/config.json` `ask_first` with every action that needs the user's OK. Seed `RD/gotchas.md` with the project's known traps as `- [tags] text` lines.
 3. Ask yourself whether this is a learning project (the user wants explanations). If it is, set `learn` to `"full"` in `RD/config.json`; otherwise leave it `"off"`.
 4. Run `add` for each task, in dependency order:
@@ -43,7 +49,16 @@ Arguments: `<plan path> [project dir]`. The project dir defaults to the git root
 ## 2. Dispatch
 
 Run `ready`. For each id it prints:
-1. Write `RD/briefs/<ID>.md` from `~/.claude/skills/orchestrate/templates/brief.md`. Fill in the goal, the files, the gotchas from `gotchas`, the `ask_first` lines this task could hit, the check, and `Learn: off|full` from config.
+1. Write `RD/briefs/<ID>.md` from `~/.claude/skills/orchestrate/templates/brief.md`. Fill in:
+   - the goal;
+   - the files, as absolute paths;
+   - the absolute project path, and the absolute report path `RD/reports/<ID>.md`;
+   - the gotchas from `gotchas`;
+   - the `ask_first` lines this task could hit;
+   - the check;
+   - `Learn: off|full`, from config.
+
+   Workers may run in a different folder, so every path in a brief is absolute.
 2. Run `status RD <ID> working`.
 3. Start the Agent tool with `subagent_type: "orch-worker"`, `run_in_background: true`, `description: "<ID> <title>"`, and the prompt `Brief: <absolute brief path>`.
 4. Append `<ID> <agent id>` to `RD/agents.txt`, so a resumed run can find its workers.
@@ -61,7 +76,9 @@ Run `next-tests`. For each id: `status RD <ID> testing`, then start the Agent to
 
 ## 5. Verdicts
 
-- **PASS:** `status RD <ID> passed`. Then `git add` exactly the paths under the report's `## Files changed`, and `git commit -m "<ID>: <title>"`. This commit is the only command you run besides `orch.py`.
+A tester reply not starting with `PASS` or `FAIL` is a tester error, not a verdict. Set the task back to `to-test` and start a new tester. If it happens twice in a row, tell the user.
+
+- **PASS:** `status RD <ID> passed`. orch.py refuses this unless its own recorded check passed, so a tester can't mark a task passed by saying so. Then commit only the task's own files: `git add -- <paths>` and `git commit -m "<ID>: <title>" -- <paths>`, where `<paths>` are the paths under the report's `## Files changed`. This commit is the only command you run besides `orch.py`.
 - **FAIL:** run `fail RD <ID>`.
   - On `retry`: `status RD <ID> working`, then `SendMessage` the verdict lines to the same worker: "Check failed: <lines>. Fix it and report again."
   - On `escalate`: read that task's report and verdict yourself. Then either write a better brief and start a fresh worker (`status working`), or ask the user.

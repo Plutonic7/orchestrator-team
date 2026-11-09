@@ -7,11 +7,13 @@ run_dir is the project's .orchestra folder; the project root is its parent.
 import argparse
 import json
 import os
+import posixpath
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATES = os.path.join(HERE, "templates")
@@ -22,6 +24,9 @@ OCCUPYING = {"working", "failed", "needs-approval"}  # count against `workers`
 
 
 MAX_LINES = 20
+MAX_LINE_CHARS = 300  # one huge line must not blow the token cap
+MAX_CHECK_TIMEOUT_S = 570  # Claude Code's Bash tool stops at 600 s; give up before it does
+GLOB_CHARS = set("*?[")
 FAIL_LINE = re.compile(r"(?i)\b(fail|failed|error|not ok)\b|\u2717")
 GIT_BASH = r"C:\Program Files\Git\bin\bash.exe"
 
@@ -54,7 +59,17 @@ def save_board(rd, board):
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(board, f, indent=2)
         f.write("\n")
-    os.replace(tmp, os.path.join(rd, "board.json"))
+    # On Windows, replace fails while another process (e.g. a tester's `check`) has the
+    # board open for reading. Readers are brief, so retry for up to ~5 s.
+    for attempt in range(100):
+        try:
+            os.replace(tmp, os.path.join(rd, "board.json"))
+            return
+        except PermissionError:
+            if attempt == 99:
+                os.remove(tmp)
+                raise OrchError("board.json is locked by another process; try again")
+            time.sleep(0.05)
 
 
 def load_config(rd):
@@ -74,8 +89,29 @@ def _split(value):
 
 # ---------- scheduling ----------
 
+def _clean_path(path):
+    """Normalise a repo path: forward slashes, no `.`/`..`/`./` noise, no trailing slash."""
+    p = posixpath.normpath(path.replace("\\", "/"))
+    return "" if p == "." else p
+
+
 def _segments(path):
-    return [p for p in path.replace("\\", "/").split("/") if p]
+    # casefold: Windows paths are case-insensitive, and over-locking is the safe side
+    return [p for p in _clean_path(path).casefold().split("/") if p]
+
+
+def normalise_resource(res, root):
+    """Make a resource canonical for storage; reject globs; make absolute file paths repo-relative."""
+    if not res.startswith("file:"):
+        return res
+    path = res[5:]
+    if GLOB_CHARS & set(path):
+        raise OrchError(f"glob not supported in resource {res}: list the files or their folder")
+    if os.path.isabs(path):
+        rel = os.path.relpath(path, root)
+        if not rel.startswith(".."):
+            path = rel
+    return "file:" + _clean_path(path)
 
 
 def conflicts(a, b):
@@ -115,18 +151,41 @@ def cmd_add(a):
     for d in depends:
         if d not in ids:
             raise OrchError(f"unknown dependency {d} (add dependencies first)")
+    root = _project_root(a.run_dir)
     board["tasks"].append({
         "id": a.id, "title": a.title, "status": "todo", "depends": depends,
-        "resources": _split(a.resources), "check": a.check, "attempts": 0, "tokens": 0,
+        "resources": [normalise_resource(r, root) for r in _split(a.resources)],
+        "check": a.check, "attempts": 0, "tokens": 0,
     })
     save_board(a.run_dir, board)
+
+
+def _project_root(rd):
+    return os.path.dirname(os.path.abspath(rd))
+
+
+def _verdict_path(rd, tid):
+    return os.path.join(rd, "checks", f"{tid}.txt")
 
 
 def cmd_status(a):
     if a.status not in STATUSES:
         raise OrchError(f"unknown status {a.status} (one of: {', '.join(STATUSES)})")
     board = load_board(a.run_dir)
-    find_task(board, a.id)["status"] = a.status
+    task = find_task(board, a.id)
+    verdict_file = _verdict_path(a.run_dir, a.id)
+    if a.status == "passed":
+        # Only a PASS recorded by `check` itself may mark a task passed, never a model's say-so.
+        try:
+            with open(verdict_file, encoding="utf-8") as f:
+                last = f.readline().strip()
+        except FileNotFoundError:
+            last = "none"
+        if last != "PASS":
+            raise OrchError(f"{a.id} cannot be passed: last check was {last}; run `check` first")
+    elif a.status in ("todo", "working", "to-test", "testing") and os.path.exists(verdict_file):
+        os.remove(verdict_file)  # the work changed, so any earlier verdict is stale
+    task["status"] = a.status
     save_board(a.run_dir, board)
 
 
@@ -193,31 +252,56 @@ def _kill_tree(proc):
         os.killpg(proc.pid, 9)
 
 
+def effective_timeout(cfg):
+    return min(cfg["check_timeout_s"], MAX_CHECK_TIMEOUT_S)
+
+
+def _clip(line):
+    return line if len(line) <= MAX_LINE_CHARS else line[:MAX_LINE_CHARS] + "..."
+
+
 def cmd_check(a):
     cfg = load_config(a.run_dir)
     task = find_task(load_board(a.run_dir), a.id)
-    root = os.path.dirname(os.path.abspath(a.run_dir))
-    timeout = cfg["check_timeout_s"]
+    timeout = effective_timeout(cfg)
     kw = {"start_new_session": True} if os.name != "nt" else {}
+    # Output goes to a file, not a pipe: a background process the check leaves running
+    # (e.g. `kubectl port-forward &`) would hold a pipe open and hang us.
+    fd, out_path = tempfile.mkstemp(prefix="orch-check-", suffix=".log")
     try:
-        proc = subprocess.Popen([_shell(cfg), "-c", task["check"]], cwd=root,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw)
-    except OSError as e:
-        raise OrchError(f"cannot start shell {_shell(cfg)}: {e}")
-    try:
-        raw, _ = proc.communicate(timeout=timeout)
-        verdict = "PASS" if proc.returncode == 0 else f"FAIL (exit {proc.returncode})"
-    except subprocess.TimeoutExpired:
-        _kill_tree(proc)
-        raw, _ = proc.communicate()
-        verdict = f"FAIL (timed out after {timeout}s)"
+        with os.fdopen(fd, "wb") as out_file:
+            try:
+                proc = subprocess.Popen([_shell(cfg), "-c", task["check"]], cwd=_project_root(a.run_dir),
+                                        stdout=out_file, stderr=subprocess.STDOUT,
+                                        stdin=subprocess.DEVNULL, **kw)
+            except OSError as e:
+                raise OrchError(f"cannot start shell {_shell(cfg)}: {e}")
+            try:
+                proc.wait(timeout=timeout)
+                verdict = "PASS" if proc.returncode == 0 else f"FAIL (exit {proc.returncode})"
+            except subprocess.TimeoutExpired:
+                _kill_tree(proc)
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    pass
+                verdict = f"FAIL (timed out after {timeout}s)"
+        with open(out_path, "rb") as f:
+            out = f.read().decode("utf-8", errors="replace").splitlines()
+    finally:
+        try:
+            os.remove(out_path)
+        except OSError:
+            pass  # an orphaned background process may still hold it; the OS temp dir cleans up
+    os.makedirs(os.path.join(a.run_dir, "checks"), exist_ok=True)
+    with open(_verdict_path(a.run_dir, a.id), "w", encoding="utf-8") as f:
+        f.write(verdict + "\n")
     print(verdict)
     if verdict == "PASS":
         return 0
-    out = raw.decode("utf-8", errors="replace").splitlines()
     failing = [line for line in out if FAIL_LINE.search(line)]
     for line in (failing[:MAX_LINES] if failing else out[-MAX_LINES:]):
-        print(line)
+        print(_clip(line))
     return 1
 
 

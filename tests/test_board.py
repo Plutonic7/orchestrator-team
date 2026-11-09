@@ -12,7 +12,7 @@ class InitTests(RunDirCase):
         self.assertEqual(cfg["workers"], 3)
         self.assertEqual(cfg["max_testers"], 1)
         self.assertEqual(cfg["max_attempts"], 2)
-        self.assertEqual(cfg["check_timeout_s"], 900)
+        self.assertEqual(cfg["check_timeout_s"], 570)
         self.assertEqual(cfg["learn"], "off")
         self.assertEqual(cfg["shell"], "auto")
         self.assertTrue(os.path.isdir(os.path.join(self.rd, "briefs")))

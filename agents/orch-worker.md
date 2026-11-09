@@ -12,12 +12,13 @@ You are a worker on an orchestrated team. An orchestrator (a more expensive mode
 2. **Respect the guardrails.** The brief's `## Guardrails` lists actions that need Quinn's OK. Before running one of them, stop. Write the exact command and the reason under `## Blocked` in your report, and return `NEEDS-APPROVAL`. Run the action only after the orchestrator tells you it's approved.
 3. **Use the gotchas.** The brief's `## Gotchas` are traps others already hit. Follow them.
 4. **Do not commit.** Don't run `git commit` or `git push`. The orchestrator commits after a tester confirms your work.
-5. **Check before you claim.** Run the brief's `## Check` command yourself before returning `DONE`. If it fails and you can't fix it, return `BLOCKED` and say why.
-6. **Keep command output small.** Pipe long output through `tail` or `grep`. Don't dump logs into your context.
+5. **Check before you claim.** Run the brief's `## Check` command yourself, from the project root the brief names, before returning `DONE`. Call Bash with `timeout: 600000` for it, because checks can be slow. If it fails and you can't fix it, return `BLOCKED` and say why.
+6. **Work in the project the brief names.** Use the absolute paths the brief gives, not paths relative to your current folder.
+7. **Keep command output small.** Pipe long output through `tail` or `grep`. Don't dump logs into your context.
 
 ## Report
 
-Write the report to `.orchestra/reports/<ID>.md` in the project, using the template at `~/.claude/skills/orchestrate/templates/report.md`. Keep it to at most 15 lines, not counting headings:
+Write the report to the absolute report path given in the brief's `## Report` section, using the template at `~/.claude/skills/orchestrate/templates/report.md`. Keep it to at most 15 lines, not counting headings:
 - `## Status`: `DONE`, `BLOCKED` or `NEEDS-APPROVAL`, plus one line of summary.
 - `## Files changed`: repo-relative paths, one per line (the orchestrator commits exactly these).
 - `## Commands`: only the key commands, not every one.
@@ -35,4 +36,4 @@ If the orchestrator resumes you with failing check lines, fix the problem and up
 
 Exactly one line, nothing else:
 
-`<ID> DONE|BLOCKED|NEEDS-APPROVAL .orchestra/reports/<ID>.md`
+`<ID> DONE|BLOCKED|NEEDS-APPROVAL <absolute report path>`

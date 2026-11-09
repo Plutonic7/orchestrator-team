@@ -2,7 +2,7 @@
   "workers": 3,
   "max_testers": 1,
   "max_attempts": 2,
-  "check_timeout_s": 900,
+  "check_timeout_s": 570,
   "learn": "off",
   "shell": "auto",
   "models": {"worker": "sonnet", "tester": "haiku"},

@@ -47,12 +47,13 @@ class AgentTests(unittest.TestCase):
 
     def test_worker_rules_present(self):
         _, body = frontmatter(read("agents", "orch-worker.md"))
-        for phrase in ("NEEDS-APPROVAL", "15 lines", ".orchestra/reports/", "Learn: full", "Do not commit"):
+        for phrase in ("NEEDS-APPROVAL", "15 lines", "Learn: full", "Do not commit",
+                       "absolute report path", "timeout: 600000"):
             self.assertIn(phrase, body)
 
     def test_tester_rules_present(self):
         _, body = frontmatter(read("agents", "orch-tester.md"))
-        for phrase in ("orch.py check", "Do not fix", "nothing else"):
+        for phrase in ("orch.py check", "Do not fix", "nothing else", "timeout: 600000"):
             self.assertIn(phrase, body)
 
 
@@ -69,12 +70,23 @@ class SkillTests(unittest.TestCase):
             self.assertIn(phrase, body)
         self.assertIn("Never read command output, logs, or full diffs.", body)
 
+    def test_skill_review_fixes(self):
+        _, body = frontmatter(read("skills", "orchestrate", "SKILL.md"))
+        resume = body.split("## 1. Setup", 1)[1].split("## 2.", 1)[0]
+        for state in ("needs-approval", "failed", "working", "testing"):
+            self.assertIn(state, resume, f"resume step ignores {state}")
+        self.assertIn("ToolSearch", body)                         # SendMessage may be deferred
+        self.assertIn("-- <paths>", body)                          # commit only the task's files
+        self.assertIn("not starting with `PASS` or `FAIL`", body)  # tester error handling
+        self.assertIn("absolute", body.split("## 2. Dispatch", 1)[1].split("## 3.", 1)[0])
+
 
 class TemplateTests(unittest.TestCase):
     def test_brief_template_headings(self):
         text = read("skills", "orchestrate", "templates", "brief.md")
         assert_in_order(self, ["Goal", "Files", "Gotchas", "Guardrails", "Check", "Report"], headings(text))
         self.assertRegex(text, r"Learn: (off|full)")
+        self.assertIn("<absolute report path>", text)
 
     def test_report_template_headings(self):
         text = read("skills", "orchestrate", "templates", "report.md")
